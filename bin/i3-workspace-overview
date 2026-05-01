@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+
+
+def i3_json(*args):
+    return json.loads(subprocess.check_output(["i3-msg", *args], text=True))
+
+
+def i3(*command):
+    subprocess.Popen(["i3-msg", *command], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def walk(node, workspace=None):
+    node_type = node.get("type")
+    if node_type == "workspace":
+        workspace = node.get("name")
+
+    if node.get("window"):
+        props = node.get("window_properties") or {}
+        title = node.get("name") or "(sem titulo)"
+        app = props.get("class") or props.get("instance") or "janela"
+        yield {
+            "id": node["id"],
+            "workspace": workspace or "?",
+            "label": f"[{workspace or '?'}] {title}  -  {app}",
+        }
+
+    for child in node.get("nodes", []) + node.get("floating_nodes", []):
+        yield from walk(child, workspace)
+
+
+def main():
+    try:
+        workspaces = i3_json("-t", "get_workspaces")
+        tree = i3_json("-t", "get_tree")
+    except Exception as exc:
+        print(f"i3-workspace-overview: {exc}", file=sys.stderr)
+        return 1
+
+    entries = []
+    for ws in sorted(workspaces, key=lambda item: item.get("num", 9999)):
+        marker = "*" if ws.get("focused") else " "
+        label = f"{marker} area {ws['name']}"
+        entries.append((label, "workspace", ws["name"], None))
+
+    for window in walk(tree):
+        entries.append((window["label"], "window", window["workspace"], str(window["id"])))
+
+    if not entries:
+        return 0
+
+    labels = [entry[0] for entry in entries]
+    rofi = subprocess.run(
+        [
+            "rofi",
+            "-dmenu",
+            "-i",
+            "-p",
+            "areas",
+            "-mesg",
+            "Enter: abrir | Alt+Enter: mover janela atual para a area selecionada",
+            "-kb-custom-1",
+            "Alt+Return",
+            "-theme-str",
+            "listview { columns: 3; lines: 7; }",
+        ],
+        input="\n".join(labels),
+        text=True,
+        stdout=subprocess.PIPE,
+    )
+
+    selected = rofi.stdout.rstrip("\n")
+    if not selected:
+        return 0
+
+    match = next((entry for entry in entries if entry[0] == selected), None)
+    if not match:
+        return 0
+
+    _, kind, workspace, window_id = match
+    if rofi.returncode == 10:
+        i3("move", "container", "to", "workspace", workspace, ";", "workspace", workspace)
+    elif kind == "window" and window_id:
+        i3("[con_id=%s]" % window_id, "focus")
+    else:
+        i3("workspace", workspace)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
